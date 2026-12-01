@@ -2,10 +2,10 @@ import { Router } from 'express';
 import express from 'express';
 import { z } from 'zod';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
+import { createFileStore } from '../utils/fileStore.js';
 import { validate } from '../middleware/validate.js';
 import { badRequest, conflict, notFound } from '../utils/httpError.js';
 import { id as idSchema } from '../utils/schemas.js';
@@ -45,7 +45,7 @@ export function chatRouter(db) {
   const uploadDir =
     config.uploadDir ||
     (db.name && db.name !== ':memory:' && !db.memory ? path.join(path.dirname(path.resolve(db.name)), 'uploads') : path.join(os.tmpdir(), 'newcrm-uploads'));
-  fs.mkdirSync(uploadDir, { recursive: true });
+  const files = createFileStore(config.bucket, uploadDir);
 
   const present = (m) => ({
     id: m.id,
@@ -165,12 +165,12 @@ export function chatRouter(db) {
   // ----- attachments: files, images and voice messages (raw body, name/type in the query string) -----
   const rawBody = express.raw({ type: () => true, limit: config.maxUploadBytes });
 
-  const saveFile = (req, recipientId) => {
+  const saveFile = async (req, recipientId) => {
     const q = fileQuery.safeParse(req.query);
     if (!q.success) throw badRequest('Invalid file name or type');
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw badRequest('Empty file');
     const key = crypto.randomUUID();
-    fs.writeFileSync(path.join(uploadDir, key), req.body);
+    await files.put(key, req.body); // before the row, so a message never points at a file that was not stored
     const name = q.data.name.replace(/[\\/\u0000-\u001f]/g, '_');
     const info = db
       .prepare(
@@ -181,30 +181,30 @@ export function chatRouter(db) {
     return present(db.prepare('SELECT * FROM messages WHERE id = ?').get(info.lastInsertRowid));
   };
 
-  router.post('/global/file', rawBody, (req, res) => {
-    const m = saveFile(req, null);
+  router.post('/global/file', rawBody, async (req, res) => {
+    const m = await saveFile(req, null);
     setRead.run(req.user.id, 'g', m.id);
     res.status(201).json(m);
   });
 
-  router.post('/with/:userId/file', validate(peerParams, 'params'), rawBody, (req, res) => {
+  router.post('/with/:userId/file', validate(peerParams, 'params'), rawBody, async (req, res) => {
     const peer = peerOf(req);
     if (!peer.isActive) throw badRequest('This user is disabled');
-    res.status(201).json(saveFile(req, peer.id));
+    res.status(201).json(await saveFile(req, peer.id));
   });
 
   // Only people who can see the message can fetch its file. The app fetches it with the Bearer token.
-  router.get('/files/:id', validate(z.object({ id: idSchema }), 'params'), (req, res) => {
+  router.get('/files/:id', validate(z.object({ id: idSchema }), 'params'), async (req, res) => {
     const m = db.prepare('SELECT * FROM messages WHERE id = ? AND fileKey != \'\'').get(req.valid.params.id);
     const me = req.user.id;
     if (!m || (m.recipientId !== null && m.senderId !== me && m.recipientId !== me)) throw notFound('File not found');
-    const file = path.join(uploadDir, m.fileKey);
-    if (!fs.existsSync(file)) throw notFound('File not found');
+    const body = await files.get(m.fileKey);
+    if (!body) throw notFound('File not found');
     const kind = kindOf(m.fileMime);
     res.setHeader('Content-Type', kind === 'file' ? 'application/octet-stream' : m.fileMime);
     res.setHeader('Content-Disposition', `${kind === 'file' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(m.fileName)}`);
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.sendFile(path.resolve(file));
+    res.send(body);
   });
 
   // ----- calls: WebRTC signaling over server-sent events (media itself flows peer to peer) -----

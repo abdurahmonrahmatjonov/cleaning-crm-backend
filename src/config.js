@@ -13,6 +13,14 @@ export const config = {
   dbPath: process.env.DB_PATH || './data/crm.db',
   // Chat attachments live next to the database (on Fly that is the persistent /data volume).
   uploadDir: process.env.UPLOAD_DIR || '',
+  // Set on hosts that wipe the disk (see start.sh): attachments then go to the same bucket as the database backup.
+  bucket: {
+    bucket: process.env.LITESTREAM_BUCKET || '',
+    endpoint: process.env.LITESTREAM_ENDPOINT || '',
+    region: process.env.LITESTREAM_REGION || 'auto',
+    accessKeyId: process.env.LITESTREAM_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.LITESTREAM_SECRET_ACCESS_KEY || '',
+  },
   maxUploadBytes: 15 * 1024 * 1024,
   // WebRTC: STUN works for most networks; add a TURN server (env) for strict NATs / mobile carriers.
   iceServers: [

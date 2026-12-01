@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 
 process.env.JWT_SECRET = 'test-secret';
+process.env.LITESTREAM_BUCKET = ''; // tests never touch a real bucket
 // a developer's real bot must never be messaged by the tests
 process.env.TELEGRAM_BOT_TOKEN = '';
 process.env.TELEGRAM_CHAT_ID = '';

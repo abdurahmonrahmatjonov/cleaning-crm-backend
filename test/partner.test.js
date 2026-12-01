@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.JWT_SECRET = 'test-secret';
+process.env.LITESTREAM_BUCKET = ''; // tests never touch a real bucket
 process.env.TELEGRAM_BOT_TOKEN = ''; // never message a developer's real bot
 const { openDb, seed } = await import('../src/db.js');
 const { createApp, STAFF_MOUNTS } = await import('../src/app.js');

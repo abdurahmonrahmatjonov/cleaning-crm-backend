@@ -15,6 +15,8 @@ const shutdown = () => {
     db.close();
     process.exit(0);
   });
+  // chat event streams never end by themselves; don't let them hold up a clean exit (and the last backup sync)
+  setTimeout(() => server.closeAllConnections(), 3000).unref();
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
