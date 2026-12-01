@@ -5,7 +5,8 @@ import { requirePerm } from '../middleware/auth.js';
 import { ORDER_STATUS } from '../db.js';
 import { badRequest, conflict, notFound } from '../utils/httpError.js';
 import { dateString, dateTimeString, id as idSchema, money, pagination, phoneString } from '../utils/schemas.js';
-import { nowDateTime, today } from '../utils/time.js';
+import { notifyOrder } from '../utils/telegram.js';
+import { hoursAgo, nowDateTime, today } from '../utils/time.js';
 import { diff, logActivity } from '../utils/activity.js';
 import { HttpError } from '../utils/httpError.js';
 import { rememberAddress } from '../utils/addresses.js';
@@ -87,6 +88,9 @@ const paymentSchema = z
 
 const listQuery = pagination.extend({ search: z.string().trim().max(100).optional() });
 const params = z.object({ docNum: idSchema });
+
+/** An order that has sat in one workshop step for longer than this is overdue. */
+const OVERDUE_STEP_HOURS = 48;
 
 // ---------- helpers ----------
 
@@ -240,10 +244,12 @@ export function orderRouter(db) {
     }
   };
 
-  const listByStatus = (status) => (req, res) => {
+  /** `filter` is an SQL condition plus its arguments; `extra` can add fields to each presented order. */
+  const listWhere = (filter, extra = () => ({}), order = 'docNum DESC') => (req, res) => {
+    const { sql, args: filterArgs } = filter();
     const { page, limit, search } = req.valid.query;
-    const where = ['status = @status'];
-    const args = { status, limit, offset: (page - 1) * limit };
+    const where = [sql];
+    const args = { ...filterArgs, limit, offset: (page - 1) * limit };
     if (search) {
       where.push(`(clientName LIKE @q ESCAPE '\\' OR clientPhone LIKE @q ESCAPE '\\' OR CAST(docNum AS TEXT) = @exact)`);
       args.q = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
@@ -252,7 +258,7 @@ export function orderRouter(db) {
     const w = where.join(' AND ');
     const total = db.prepare(`SELECT COUNT(*) c FROM orders WHERE ${w}`).get(args).c;
     const orders = db
-      .prepare(`SELECT * FROM orders WHERE ${w} ORDER BY docNum DESC LIMIT @limit OFFSET @offset`)
+      .prepare(`SELECT * FROM orders WHERE ${w} ORDER BY ${order} LIMIT @limit OFFSET @offset`)
       .all(args);
 
     // one query for all lines of the page instead of one per order
@@ -267,10 +273,39 @@ export function orderRouter(db) {
     }
     const sizeMap = loadSizes(db, orders.map((o) => o.docNum));
     res.json({
-      data: orders.map((o) => presentOrder(o, byDoc.get(o.docNum), sizeMap)),
+      data: orders.map((o) => ({ ...presentOrder(o, byDoc.get(o.docNum), sizeMap), ...extra(o, filterArgs) })),
       meta: { page, limit, total },
     });
   };
+
+  const listByStatus = (status) => listWhere(() => ({ sql: 'status = @status', args: { status } }));
+
+  // ---------- across all statuses ----------
+
+  router.get('/all', validate(listQuery, 'query'), listWhere(() => ({ sql: '1 = 1', args: {} })));
+
+  /**
+   * Overdue: pickup time passed, promised delivery time passed, or no progress for OVERDUE_STEP_HOURS in a workshop step.
+   * Saygak orders have no planned times (their pickupPlannedAt is just the creation time), so only the last rule applies.
+   */
+  const IN_WORK = `status IN ('${ORDER_STATUS.PICKED_UP}', 'Yuvib bo''lingan', '${ORDER_STATUS.PACKED}')`;
+  const STEP_AT = `CASE status WHEN '${ORDER_STATUS.PICKED_UP}' THEN pickedUpAt WHEN '${ORDER_STATUS.PACKED}' THEN packedAt ELSE washedAt END`;
+  const overdueFilter = () => ({
+    sql: `((kind != 'partner' AND status = '${ORDER_STATUS.RECEIVED}' AND pickupPlannedAt < @now)
+        OR (${IN_WORK} AND ((kind != 'partner' AND deliveryTime != '' AND deliveryTime < @now) OR (${STEP_AT} != '' AND ${STEP_AT} < @stuck))))`,
+    args: { now: nowDateTime(), stuck: hoursAgo(OVERDUE_STEP_HOURS) },
+  });
+  const overdueInfo = (o, { now }) => {
+    if (o.status === ORDER_STATUS.RECEIVED) return { overdue: { reason: 'pickup', since: o.pickupPlannedAt } };
+    if (o.kind !== 'partner' && o.deliveryTime && o.deliveryTime < now) return { overdue: { reason: 'delivery', since: o.deliveryTime } };
+    const since = { [ORDER_STATUS.PICKED_UP]: o.pickedUpAt, [ORDER_STATUS.WASHED]: o.washedAt, [ORDER_STATUS.PACKED]: o.packedAt }[o.status];
+    return { overdue: { reason: 'stuck', since } };
+  };
+  router.get('/overdue', validate(listQuery, 'query'), listWhere(overdueFilter, overdueInfo, 'docNum ASC'));
+  router.get('/overdue/count', (_req, res) => {
+    const { sql, args } = overdueFilter();
+    res.json({ count: db.prepare(`SELECT COUNT(*) c FROM orders WHERE ${sql}`).get(args).c });
+  });
 
   // ---------- 1.1 Olingan zakazlar ----------
 
@@ -341,7 +376,9 @@ export function orderRouter(db) {
       return info.lastInsertRowid;
     })();
 
-    res.status(201).json(loadOrder(docNum));
+    const created = loadOrder(docNum);
+    notifyOrder('created', { ...created, by: req.user.fullName });
+    res.status(201).json(created);
   });
 
   // Driver picked the laundry up: waybill no., planned delivery time, item counts.
@@ -509,7 +546,9 @@ export function orderRouter(db) {
       });
     })();
 
-    res.json(loadOrder(docNum));
+    const delivered = loadOrder(docNum);
+    notifyOrder('delivered', { ...delivered, by: req.user.fullName });
+    res.json(delivered);
   });
 
   // ---------- 1.3 Tugallangan sotuvlar (read only) ----------
@@ -579,7 +618,9 @@ export function orderRouter(db) {
       db.prepare(`UPDATE order_lines SET status = 'Closed' WHERE docNum = ?`).run(docNum);
       logActivity(db, req.user, 'order', docNum, 'order.cancelled', { from: order.status, to: ORDER_STATUS.CANCELLED, reason: req.valid.body.reason });
     })();
-    res.json(loadOrder(docNum));
+    const cancelled = loadOrder(docNum);
+    notifyOrder('cancelled', { ...cancelled, reason: cancelled.cancelReason, by: req.user.fullName });
+    res.json(cancelled);
   });
 
   // Client pays (part of) the debt of an already delivered order, and/or is given a discount on it.

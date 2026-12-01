@@ -6,6 +6,7 @@ import { conflict, notFound, badRequest } from '../utils/httpError.js';
 import { id as idSchema, pagination } from '../utils/schemas.js';
 import { today, nowDateTime } from '../utils/time.js';
 import { logActivity, diff } from '../utils/activity.js';
+import { notifyOrder } from '../utils/telegram.js';
 import { createPartnerOrder } from './orders.js';
 import { buildStatement, MONTH_RE } from '../utils/statement.js';
 import { priceMap, PARTNER_OPEN_ORDER_CAP } from '../utils/partner.js';
@@ -132,6 +133,7 @@ export function partnerRouter(db) {
   r.post('/orders', validate(createSchema), (req, res) => {
     const client = getClient.get(req.user.clientId);
     const docNum = createPartnerOrder(db, req.user, client, { lines: req.valid.body.lines, via: 'partner' });
+    notifyOrder('created', { docNum: Number(docNum), clientName: client.name, by: req.user.fullName });
     res.status(201).json(present(mustOwn(Number(docNum), req.user.clientId)));
   });
 
@@ -170,7 +172,9 @@ export function partnerRouter(db) {
       db.prepare("UPDATE order_lines SET status = 'Closed' WHERE docNum = ?").run(docNum);
       logActivity(db, req.user, 'order', docNum, 'order.cancelled', { from: o.status, to: ORDER_STATUS.CANCELLED, reason: req.valid.body.reason, via: 'partner' });
     })();
-    res.json(present(mustOwn(docNum, req.user.clientId)));
+    const cancelled = mustOwn(docNum, req.user.clientId);
+    notifyOrder('cancelled', { docNum, clientName: cancelled.clientName, reason: cancelled.cancelReason, by: req.user.fullName });
+    res.json(present(cancelled));
   });
 
   r.get('/statement', validate(statementQuery, 'query'), (req, res) => {

@@ -13,4 +13,6 @@ const fmt = new Intl.DateTimeFormat('sv-SE', {
 
 // sv-SE already renders "YYYY-MM-DD HH:MM:SS"
 export const nowDateTime = () => fmt.format(new Date());
+/** The local date-time `hours` ago, comparable with stored timestamps. */
+export const hoursAgo = (hours) => fmt.format(new Date(Date.now() - hours * 3600_000));
 export const today = () => nowDateTime().slice(0, 10);

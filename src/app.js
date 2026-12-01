@@ -16,6 +16,8 @@ import { orderRouter } from './routes/orders.js';
 import { expensesRouter } from './routes/expenses.js';
 import { clientsRouter } from './routes/clients.js';
 import { reportsRouter } from './routes/reports.js';
+import { exportsRouter } from './routes/exports.js';
+import { telegramRouter } from './routes/telegram.js';
 import { partnerRouter } from './routes/partner.js';
 
 /** Every path mounted behind the staff gate; the access test iterates this list. */
@@ -55,6 +57,8 @@ export function createApp(db, opts = {}) {
 
   mount('/api/clients', requirePerm('clients.view'), clientsRouter(db));
   mount('/api/reports', reportsRouter(db));
+  mount('/api/exports', exportsRouter(db));
+  mount('/api/telegram', telegramRouter());
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -21,6 +21,12 @@ export const config = {
       ? [{ urls: process.env.TURN_URLS.split(',').map((s) => s.trim()), username: process.env.TURN_USERNAME, credential: process.env.TURN_CREDENTIAL }]
       : []),
   ],
+  // Staff notifications; off unless both are set. Get the token from @BotFather.
+  telegram: {
+    token: process.env.TELEGRAM_BOT_TOKEN || '',
+    chatId: process.env.TELEGRAM_CHAT_ID || '',
+    apiBase: 'https://api.telegram.org',
+  },
   timezone: process.env.APP_TIMEZONE || 'Asia/Tashkent',
   corsOrigins: (process.env.CORS_ORIGINS || '*').split(',').map((s) => s.trim()),
   admin: {

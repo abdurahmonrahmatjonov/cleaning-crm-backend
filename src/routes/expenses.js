@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { logActivity } from '../utils/activity.js';
+import { diff, logActivity } from '../utils/activity.js';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
-import { badRequest } from '../utils/httpError.js';
+import { badRequest, notFound } from '../utils/httpError.js';
 import { dateString, id as idSchema, pagination } from '../utils/schemas.js';
 import { nowDateTime, today } from '../utils/time.js';
 
@@ -11,6 +11,9 @@ const createSchema = z.object({
   amount: z.number().positive().max(1e12),
   expenseDate: dateString,
 });
+
+const patchSchema = createSchema.partial().refine((o) => Object.keys(o).length > 0, 'Nothing to update');
+const params = z.object({ id: idSchema });
 
 const listQuery = pagination.extend({
   expenseTypeId: idSchema.optional(),
@@ -63,6 +66,46 @@ export function expensesRouter(db) {
       .prepare(`SELECT * FROM expenses ${w} ORDER BY expenseDate DESC, id DESC LIMIT @limit OFFSET @offset`)
       .all(args);
     res.json({ data: rows.map(present), meta: { page, limit, total: count, totalAmount } });
+  });
+
+  const mustGet = (id) => {
+    const e = getExpense.get(id);
+    if (!e) throw notFound('Expense not found');
+    return e;
+  };
+
+  router.patch('/:id', validate(params, 'params'), validate(patchSchema), (req, res) => {
+    const { id } = req.valid.params;
+    const b = req.valid.body;
+    db.transaction(() => {
+      const old = mustGet(id);
+      let { expenseTypeId, expenseType } = old;
+      // keeping a type that has since been switched off is fine; moving to one is not
+      if (b.expenseTypeId !== undefined && b.expenseTypeId !== old.expenseTypeId) {
+        const type = getType.get(b.expenseTypeId);
+        if (!type) throw badRequest('Unknown or inactive expense type', { path: 'expenseTypeId' });
+        ({ id: expenseTypeId, name: expenseType } = type);
+      }
+      const next = { expenseTypeId, expenseType, amount: b.amount ?? old.amount, expenseDate: b.expenseDate ?? old.expenseDate };
+      const changes = diff(old, next, ['expenseType', 'amount', 'expenseDate']);
+      if (!Object.keys(changes).length) return;
+      db.prepare('UPDATE expenses SET expenseTypeId = @expenseTypeId, expenseType = @expenseType, amount = @amount, expenseDate = @expenseDate WHERE id = @id')
+        .run({ ...next, id });
+      logActivity(db, req.user, 'expense', id, 'expense.updated', { changes });
+    })();
+    res.json(present(getExpense.get(id)));
+  });
+
+  // The full record stays in the activity log, so a deletion can always be traced.
+  router.delete('/:id', validate(params, 'params'), (req, res) => {
+    const { id } = req.valid.params;
+    db.transaction(() => {
+      const e = mustGet(id);
+      db.prepare("DELETE FROM comments WHERE entity = 'expense' AND entityId = ?").run(String(id));
+      db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+      logActivity(db, req.user, 'expense', id, 'expense.deleted', { type: e.expenseType, amount: e.amount, date: e.expenseDate, creator: e.creatorName });
+    })();
+    res.status(204).end();
   });
 
   return router;

@@ -487,6 +487,24 @@ Both dates are required, and `from` must not be after `to`.
 | POST | `/users` | `{ "username", "fullName", "password", "role" }`. Username is 3 to 50 characters (letters, digits, `_ . -`), password at least 8 characters, role is `admin`, `operator` or `driver`. Returns `201`. Saygak users are hidden here and the `saygak` role cannot be used (they are managed under `/clients/:id/login`) |
 | PATCH | `/users/:id` | Any of `fullName`, `password`, `role`, `isActive`. An admin cannot disable or demote their own account (`409`) |
 
+## Newer endpoints
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| POST | `/auth/password` | any staff | `{ currentPassword, newPassword }`. Wrong current password is `400`, not `401`. Rate limited per user |
+| PATCH | `/expenses/:id` | `expenses.manage` | Any of `expenseTypeId`, `amount`, `expenseDate` |
+| DELETE | `/expenses/:id` | `expenses.manage` | `204`. Also removes its comments; the record stays in the activity log |
+| GET | `/orders/all` | `orders.view` | Every status. `page`, `limit`, `search` |
+| GET | `/orders/overdue` | `orders.view` | Orders plus `overdue: { reason: "pickup" \| "delivery" \| "stuck", since }`. Stuck = over 48 h in one workshop step |
+| GET | `/orders/overdue/count` | `orders.view` | `{ count }` |
+| GET | `/reports/daily?from&to` | `reports.view` | `[{ date, orders, sales, collected, expenses }]`, every day present, at most 366 days |
+| GET | `/reports/staff?from&to` | `reports.view` | Per employee: `created, pickedUp, washed, packed, delivered` and `washedSqm, packedSqm, deliveredSqm` |
+| GET | `/exports/:kind?from&to` | `reports.view` + the records' own | CSV. `kind`: `orders`, `expenses`, `clients`, `debtors` (debtors ignore the dates) |
+| GET | `/telegram` | admin | `{ enabled }` |
+| POST | `/telegram/test` | admin | `409` not configured, `502` Telegram refused |
+
+`GET /reports/debtors` rows also carry `oldestDebtDate`.
+
 ## Typical flows
 
 **Login screen:** `POST /auth/login`, store `token`, store `user`, then load `/services` for later dropdowns.
